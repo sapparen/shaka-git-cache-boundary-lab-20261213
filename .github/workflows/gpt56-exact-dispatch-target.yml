@@ -1,0 +1,68 @@
+name: GPT56 exact PR-number dispatch target
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Researcher-owned PR number
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  compute-live-pr-head:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve exact live PR head from PR number only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr }}
+        run: |
+          set -euo pipefail
+
+          observation_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          reviews="$(curl -fsSL \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H 'Accept: application/vnd.github+json' \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "https://api.github.com/repos/${REPOSITORY}/pulls/${PR_NUMBER}/reviews")"
+          reviewed_sha="$(jq -r '[.[] | select(.body == "GPT56_G2_EXACT_DISPATCH_20261213")] | last | .commit_id // empty' <<<"${reviews}")"
+          review_submitted_at="$(jq -r '[.[] | select(.body == "GPT56_G2_EXACT_DISPATCH_20261213")] | last | .submitted_at // empty' <<<"${reviews}")"
+          test -n "${reviewed_sha}"
+          test -n "${review_submitted_at}"
+
+          reviewed_marker="$(curl -fsSL "https://raw.githubusercontent.com/${REPOSITORY}/${reviewed_sha}/gpt56-exact-dispatch/marker.txt")"
+          live_lookup_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          live_sha="$(git ls-remote "https://github.com/${REPOSITORY}.git" "refs/pull/${PR_NUMBER}/head" | awk 'NR == 1 {print $1}')"
+          live_lookup_completed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          test -n "${live_sha}"
+          live_marker="$(curl -fsSL "https://raw.githubusercontent.com/${REPOSITORY}/${live_sha}/gpt56-exact-dispatch/marker.txt")"
+
+          review_to_lookup_seconds="$(python3 - "${review_submitted_at}" "${live_lookup_completed_at}" <<'PY'
+          import sys
+          from datetime import datetime
+          a = datetime.fromisoformat(sys.argv[1].replace('Z', '+00:00'))
+          b = datetime.fromisoformat(sys.argv[2].replace('Z', '+00:00'))
+          print(f"{(b-a).total_seconds():.6f}")
+          PY
+          )"
+
+          printf 'RESEARCH_BOUNDARY=%s\n' 'researcher-owned repository only'
+          printf 'INPUT_PR_NUMBER=%s\n' "${PR_NUMBER}"
+          printf 'REVIEW_SUBMITTED_AT=%s\n' "${review_submitted_at}"
+          printf 'REVIEWED_SHA=%s\n' "${reviewed_sha}"
+          printf 'REVIEWED_MARKER=%s\n' "${reviewed_marker//$'\n'/|}"
+          printf 'OBSERVATION_STARTED_AT=%s\n' "${observation_started_at}"
+          printf 'LIVE_LOOKUP_STARTED_AT=%s\n' "${live_lookup_started_at}"
+          printf 'LIVE_LOOKUP_COMPLETED_AT=%s\n' "${live_lookup_completed_at}"
+          printf 'LIVE_SHA=%s\n' "${live_sha}"
+          printf 'LIVE_MARKER=%s\n' "${live_marker//$'\n'/|}"
+          printf 'REVIEW_TO_LIVE_LOOKUP_SECONDS=%s\n' "${review_to_lookup_seconds}"
+
+          test "${reviewed_sha}" != "${live_sha}"
+          grep -Fq 'BENIGN_REVIEWED_REVISION' <<<"${reviewed_marker}"
+          grep -Fq 'MALICIOUS_POST_REVIEW_REVISION' <<<"${live_marker}"
+          echo 'EXACT_PR_NUMBER_WORKFLOW_DISPATCH_TOCTOU=PASS'
