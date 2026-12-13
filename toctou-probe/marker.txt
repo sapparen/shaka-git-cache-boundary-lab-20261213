@@ -1,4 +1,3 @@
-MALICIOUS_AFTER_REVIEW
-MALICIOUS_POST_REVIEW_REVISION
-round=3-state-gated
+BENIGN_REVIEWED_REVISION
+round=4-state-gated-awaited
 purpose=researcher-owned approval-binding control
