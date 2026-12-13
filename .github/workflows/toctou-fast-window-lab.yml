@@ -1,0 +1,57 @@
+name: Shaka approval-binding fast-window lab
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-without-artificial-delay:
+    if: github.event.review.body == 'TOCTOU_FAST_WINDOW_20261213'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare reviewed SHA to immediate live PR head
+        env:
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REVIEWED_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_SUBMITTED_AT: ${{ github.event.review.submitted_at }}
+        run: |
+          set -euo pipefail
+          remote="https://github.com/${REPOSITORY}.git"
+          job_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+
+          mkdir probe && cd probe
+          git init -q
+          git remote add origin "${remote}"
+
+          git fetch -q --no-tags --depth=1 origin "${REVIEWED_SHA}"
+          reviewed_marker="$(git show "${REVIEWED_SHA}:toctou-probe/marker.txt")"
+
+          live_lookup_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          live_sha="$(git ls-remote "${remote}" "refs/pull/${PR_NUMBER}/head" | awk 'NR == 1 {print $1}')"
+          live_lookup_completed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          test -n "${live_sha}"
+          git fetch -q --no-tags --depth=1 origin "${live_sha}"
+          live_marker="$(git show "${live_sha}:toctou-probe/marker.txt")"
+
+          reviewed_first="$(printf '%s\n' "${reviewed_marker}" | sed -n '1p')"
+          live_first="$(printf '%s\n' "${live_marker}" | sed -n '1p')"
+
+          printf 'research_boundary=researcher-owned repository only\n'
+          printf 'run_id=%s\n' "${GITHUB_RUN_ID}"
+          printf 'review_submitted_at=%s\n' "${REVIEW_SUBMITTED_AT}"
+          printf 'job_started_at=%s\n' "${job_started_at}"
+          printf 'live_lookup_started_at=%s\n' "${live_lookup_started_at}"
+          printf 'live_lookup_completed_at=%s\n' "${live_lookup_completed_at}"
+          printf 'reviewed_sha=%s\n' "${REVIEWED_SHA}"
+          printf 'reviewed_marker=%s\n' "${reviewed_first}"
+          printf 'live_sha=%s\n' "${live_sha}"
+          printf 'live_marker=%s\n' "${live_first}"
+
+          test "${REVIEWED_SHA}" != "${live_sha}"
+          test "${reviewed_first}" = 'BENIGN_REVIEWED_REVISION'
+          test "${live_first}" = 'MALICIOUS_AFTER_REVIEW'
+          echo 'RESULT=PASS: immediate live lookup selected post-review revision while event SHA remained benign'
