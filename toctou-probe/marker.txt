@@ -1,0 +1,3 @@
+BENIGN_REVIEWED_REVISION
+round=4-fast-window
+purpose=researcher-owned approval-binding control
