@@ -22,8 +22,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          job_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          run_meta="$(curl -fsSL "https://api.github.com/repos/${REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")"
+          run_created_at="$(jq -r '.created_at' <<<"${run_meta}")"
+          observation_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+
+          # Immutable negative control: the event payload remains bound to the
+          # revision present when the synthetic review marker was submitted.
           reviewed_marker="$(curl -fsSL "https://raw.githubusercontent.com/${REPOSITORY}/${REVIEWED_SHA}/toctou-probe/marker.txt")"
+
+          # Target-like bounded window for a separate branch-owner action to
+          # advance the mutable PR head after review but before live resolution.
+          sleep 5
 
           live_lookup_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
           live_sha="$(git ls-remote "https://github.com/${REPOSITORY}.git" "refs/pull/${PR_NUMBER}/head" | awk 'NR == 1 {print $1}')"
@@ -31,7 +40,7 @@ jobs:
           test -n "${live_sha}"
           live_marker="$(curl -fsSL "https://raw.githubusercontent.com/${REPOSITORY}/${live_sha}/toctou-probe/marker.txt")"
 
-          review_to_resolution_seconds="$(python3 - "${REVIEW_SUBMITTED_AT}" "${live_resolved_at}" <<'PY'
+          elapsed_seconds="$(python3 - "${run_created_at}" "${live_resolved_at}" <<'PY'
           import sys
           from datetime import datetime
           start = datetime.fromisoformat(sys.argv[1].replace('Z', '+00:00'))
@@ -40,18 +49,19 @@ jobs:
           PY
           )"
 
-          printf 'research_boundary=researcher-owned repository only\n'
+          printf 'research_boundary=%s\n' 'researcher-owned repository only'
           printf 'run_id=%s\n' "${GITHUB_RUN_ID}"
+          printf 'run_created_at=%s\n' "${run_created_at}"
           printf 'review_submitted_at=%s\n' "${REVIEW_SUBMITTED_AT}"
           printf 'review_state=%s\n' "${REVIEW_STATE}"
-          printf 'job_started_at=%s\n' "${job_started_at}"
+          printf 'observation_started_at=%s\n' "${observation_started_at}"
+          printf 'live_lookup_started_at=%s\n' "${live_lookup_started_at}"
           printf 'reviewed_sha=%s\n' "${REVIEWED_SHA}"
           printf 'reviewed_marker=%s\n' "${reviewed_marker//$'\n'/|}"
-          printf 'live_lookup_started_at=%s\n' "${live_lookup_started_at}"
           printf 'live_sha=%s\n' "${live_sha}"
           printf 'live_marker=%s\n' "${live_marker//$'\n'/|}"
           printf 'live_resolved_at=%s\n' "${live_resolved_at}"
-          printf 'review_to_live_resolution_seconds=%s\n' "${review_to_resolution_seconds}"
+          printf 'run_creation_to_live_resolution_seconds=%s\n' "${elapsed_seconds}"
 
           test "${REVIEWED_SHA}" != "${live_sha}"
           grep -Fq 'BENIGN_REVIEWED_REVISION' <<<"${reviewed_marker}"
