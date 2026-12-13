@@ -1,0 +1,56 @@
+name: Shaka state-gated live PR head lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number whose live head is resolved
+        required: true
+        type: string
+      reviewed_sha:
+        description: Immutable benign revision used only as the matched control
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  compute-live-sha:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare immutable reviewed SHA with live PR head
+        env:
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+        run: |
+          set -euo pipefail
+          job_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+
+          reviewed_fetch_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          reviewed_marker="$(curl -fsSL "https://raw.githubusercontent.com/${REPOSITORY}/${REVIEWED_SHA}/toctou-probe/marker.txt")"
+          reviewed_fetch_completed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+
+          live_lookup_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          live_sha="$(git ls-remote "https://github.com/${REPOSITORY}.git" "refs/pull/${PR_NUMBER}/head" | awk 'NR == 1 {print $1}')"
+          live_lookup_completed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          test -n "${live_sha}"
+          live_marker="$(curl -fsSL "https://raw.githubusercontent.com/${REPOSITORY}/${live_sha}/toctou-probe/marker.txt")"
+
+          printf 'research_boundary=researcher-owned repository only\n'
+          printf 'run_id=%s\n' "${GITHUB_RUN_ID}"
+          printf 'job_started_at=%s\n' "${job_started_at}"
+          printf 'reviewed_sha=%s\n' "${REVIEWED_SHA}"
+          printf 'reviewed_marker=%s\n' "${reviewed_marker//$'\n'/|}"
+          printf 'reviewed_fetch_started_at=%s\n' "${reviewed_fetch_started_at}"
+          printf 'reviewed_fetch_completed_at=%s\n' "${reviewed_fetch_completed_at}"
+          printf 'live_lookup_started_at=%s\n' "${live_lookup_started_at}"
+          printf 'live_sha=%s\n' "${live_sha}"
+          printf 'live_marker=%s\n' "${live_marker//$'\n'/|}"
+          printf 'live_lookup_completed_at=%s\n' "${live_lookup_completed_at}"
+
+          test "${REVIEWED_SHA}" != "${live_sha}"
+          grep -Fq 'BENIGN_REVIEWED_REVISION' <<<"${reviewed_marker}"
+          grep -Fq 'MALICIOUS_POST_REVIEW_REVISION' <<<"${live_marker}"
+          echo 'STATE_GATED_TOCTOU_RESULT=PASS'
