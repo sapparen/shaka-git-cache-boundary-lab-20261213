@@ -1,3 +1,5 @@
-BENIGN_REVIEWED_REVISION
+MALICIOUS_AFTER_REVIEW
+MALICIOUS_POST_REVIEW_REVISION
 round=5-permission-separated
+actor=github-actions-contents-write-only
 purpose=researcher-owned approval-binding control
