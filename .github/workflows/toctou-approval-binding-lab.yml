@@ -1,0 +1,79 @@
+name: Shaka approval-binding TOCTOU lab
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+    branches: [main]
+    paths:
+      - 'toctou-probe/**'
+
+permissions:
+  contents: read
+
+jobs:
+  compare-immutable-event-sha-to-live-pr-head:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve immutable and mutable revisions
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_ACTION: ${{ github.event.action }}
+        run: |
+          set -euo pipefail
+          remote="https://github.com/${REPOSITORY}.git"
+          job_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+
+          # Give the separate attacker action a target-like short window to
+          # replace the live PR head after the opening event captured a benign SHA.
+          sleep 5
+
+          mkdir probe && cd probe
+          git init -q
+          git remote add origin "${remote}"
+
+          immutable_fetch_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          git fetch -q --no-tags --depth=1 origin "${EVENT_HEAD_SHA}"
+          immutable_marker="$(git show "${EVENT_HEAD_SHA}:toctou-probe/marker.txt")"
+          immutable_fetch_completed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+
+          live_lookup_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          live_sha="$(git ls-remote "${remote}" "refs/pull/${PR_NUMBER}/head" | awk 'NR == 1 {print $1}')"
+          live_lookup_completed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          test -n "${live_sha}"
+          git fetch -q --no-tags --depth=1 origin "${live_sha}"
+          live_marker="$(git show "${live_sha}:toctou-probe/marker.txt")"
+
+          immutable_first="$(printf '%s\n' "${immutable_marker}" | sed -n '1p')"
+          live_first="$(printf '%s\n' "${live_marker}" | sed -n '1p')"
+
+          {
+            echo "RESEARCH_BOUNDARY=researcher-owned repository only"
+            echo "EVENT_ACTION=${EVENT_ACTION}"
+            echo "PR_NUMBER=${PR_NUMBER}"
+            echo "JOB_STARTED_AT=${job_started_at}"
+            echo "IMMUTABLE_FETCH_STARTED_AT=${immutable_fetch_started_at}"
+            echo "IMMUTABLE_FETCH_COMPLETED_AT=${immutable_fetch_completed_at}"
+            echo "LIVE_LOOKUP_STARTED_AT=${live_lookup_started_at}"
+            echo "LIVE_LOOKUP_COMPLETED_AT=${live_lookup_completed_at}"
+            echo "IMMUTABLE_EVENT_SHA=${EVENT_HEAD_SHA}"
+            echo "LIVE_PR_HEAD_SHA=${live_sha}"
+            echo "IMMUTABLE_MARKER=${immutable_first}"
+            echo "LIVE_MARKER=${live_first}"
+          } | tee ../toctou-evidence.txt
+
+          if [[ "${immutable_first}" == "BENIGN_REVIEWED_REVISION" \
+             && "${live_first}" == "MALICIOUS_AFTER_REVIEW" \
+             && "${EVENT_HEAD_SHA}" != "${live_sha}" ]]; then
+            echo "TOCTOU_APPROVAL_BINDING_BYPASS=PASS" | tee -a ../toctou-evidence.txt
+          else
+            echo "TOCTOU_APPROVAL_BINDING_BYPASS=NOT_OBSERVED" | tee -a ../toctou-evidence.txt
+          fi
+
+          {
+            echo '## Approval-binding TOCTOU evidence'
+            echo '```text'
+            cat ../toctou-evidence.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
