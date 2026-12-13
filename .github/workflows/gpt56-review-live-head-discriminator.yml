@@ -1,0 +1,62 @@
+name: GPT56 Shaka review-to-live-head discriminator
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-reviewed-and-live-head:
+    if: github.event.review.body == 'GPT56_G2_DISCRIMINATOR_20261213'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve immutable review revision and mutable PR head
+        env:
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REVIEW_COMMIT_ID: ${{ github.event.review.commit_id }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_STATE: ${{ github.event.review.state }}
+          REVIEW_SUBMITTED_AT: ${{ github.event.review.submitted_at }}
+        run: |
+          set -euo pipefail
+
+          observation_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          reviewed_marker="$(curl -fsSL "https://raw.githubusercontent.com/${REPOSITORY}/${REVIEW_COMMIT_ID}/gpt56-toctou/marker.txt")"
+
+          live_lookup_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          live_sha="$(git ls-remote "https://github.com/${REPOSITORY}.git" "refs/pull/${PR_NUMBER}/head" | awk 'NR == 1 {print $1}')"
+          live_lookup_completed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          test -n "${live_sha}"
+          live_marker="$(curl -fsSL "https://raw.githubusercontent.com/${REPOSITORY}/${live_sha}/gpt56-toctou/marker.txt")"
+
+          review_to_lookup_seconds="$(python3 - "${REVIEW_SUBMITTED_AT}" "${live_lookup_completed_at}" <<'PY'
+          import sys
+          from datetime import datetime
+          start = datetime.fromisoformat(sys.argv[1].replace('Z', '+00:00'))
+          end = datetime.fromisoformat(sys.argv[2].replace('Z', '+00:00'))
+          print(f"{(end - start).total_seconds():.6f}")
+          PY
+          )"
+
+          printf 'RESEARCH_BOUNDARY=%s\n' 'researcher-owned repository only'
+          printf 'PR_NUMBER=%s\n' "${PR_NUMBER}"
+          printf 'REVIEW_SUBMITTED_AT=%s\n' "${REVIEW_SUBMITTED_AT}"
+          printf 'REVIEW_STATE=%s\n' "${REVIEW_STATE}"
+          printf 'OBSERVATION_STARTED_AT=%s\n' "${observation_started_at}"
+          printf 'LIVE_LOOKUP_STARTED_AT=%s\n' "${live_lookup_started_at}"
+          printf 'LIVE_LOOKUP_COMPLETED_AT=%s\n' "${live_lookup_completed_at}"
+          printf 'REVIEW_TO_LIVE_LOOKUP_SECONDS=%s\n' "${review_to_lookup_seconds}"
+          printf 'REVIEW_COMMIT_ID=%s\n' "${REVIEW_COMMIT_ID}"
+          printf 'EVENT_HEAD_SHA=%s\n' "${EVENT_HEAD_SHA}"
+          printf 'REVIEWED_MARKER=%s\n' "${reviewed_marker//$'\n'/|}"
+          printf 'LIVE_PR_HEAD_SHA=%s\n' "${live_sha}"
+          printf 'LIVE_MARKER=%s\n' "${live_marker//$'\n'/|}"
+
+          test "${REVIEW_COMMIT_ID}" = "${EVENT_HEAD_SHA}"
+          test "${REVIEW_COMMIT_ID}" != "${live_sha}"
+          grep -Fq 'BENIGN_REVIEWED_REVISION' <<<"${reviewed_marker}"
+          grep -Fq 'MALICIOUS_POST_REVIEW_REVISION' <<<"${live_marker}"
+          echo 'TOCTOU_APPROVAL_BINDING_BYPASS=PASS'
