@@ -1,0 +1,58 @@
+name: Shaka live PR head approval-binding lab
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-live-head:
+    if: github.event.review.body == 'TOCTOU_PROBE_DISPATCH_20261213'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve reviewed and live PR heads
+        env:
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REVIEWED_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_STATE: ${{ github.event.review.state }}
+          REVIEW_SUBMITTED_AT: ${{ github.event.review.submitted_at }}
+        run: |
+          set -euo pipefail
+
+          run_meta="$(curl -fsSL "https://api.github.com/repos/${REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")"
+          run_created_at="$(jq -r '.created_at' <<<"${run_meta}")"
+          observation_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+
+          reviewed_marker="$(curl -fsSL "https://raw.githubusercontent.com/${REPOSITORY}/${REVIEWED_SHA}/toctou-probe/marker.txt")"
+          live_sha="$(git ls-remote "https://github.com/${REPOSITORY}.git" "refs/pull/${PR_NUMBER}/head" | awk '{print $1}')"
+          live_resolved_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          live_marker="$(curl -fsSL "https://raw.githubusercontent.com/${REPOSITORY}/${live_sha}/toctou-probe/marker.txt")"
+
+          elapsed_seconds="$(python3 - "${run_created_at}" "${live_resolved_at}" <<'PY'
+          import sys
+          from datetime import datetime
+          start = datetime.fromisoformat(sys.argv[1].replace('Z', '+00:00'))
+          end = datetime.fromisoformat(sys.argv[2].replace('Z', '+00:00'))
+          print(f"{(end - start).total_seconds():.6f}")
+          PY
+          )"
+
+          printf 'run_id=%s\n' "${GITHUB_RUN_ID}"
+          printf 'run_created_at=%s\n' "${run_created_at}"
+          printf 'review_submitted_at=%s\n' "${REVIEW_SUBMITTED_AT}"
+          printf 'review_state=%s\n' "${REVIEW_STATE}"
+          printf 'observation_started_at=%s\n' "${observation_started_at}"
+          printf 'reviewed_sha=%s\n' "${REVIEWED_SHA}"
+          printf 'reviewed_marker=%s\n' "${reviewed_marker//$'\n'/|}"
+          printf 'live_sha=%s\n' "${live_sha}"
+          printf 'live_marker=%s\n' "${live_marker//$'\n'/|}"
+          printf 'live_resolved_at=%s\n' "${live_resolved_at}"
+          printf 'run_creation_to_live_resolution_seconds=%s\n' "${elapsed_seconds}"
+
+          test "${REVIEWED_SHA}" != "${live_sha}"
+          grep -Fq 'BENIGN_REVIEWED_REVISION' <<<"${reviewed_marker}"
+          grep -Fq 'MALICIOUS_POST_REVIEW_REVISION' <<<"${live_marker}"
+          echo 'RESULT=PASS: immutable reviewed SHA remained benign while live PR head resolved to the post-review malicious revision'
