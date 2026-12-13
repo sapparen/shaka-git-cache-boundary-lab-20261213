@@ -1,0 +1,3 @@
+BENIGN_REVIEWED_REVISION
+round=gpt56-exact-dispatch-1
+purpose=researcher-owned exact state-and-dispatch discriminator
