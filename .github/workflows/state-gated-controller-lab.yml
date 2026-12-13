@@ -1,0 +1,75 @@
+name: Shaka state-gate controller lab
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'state-gated-control/nonce.txt'
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  maintainer-controller:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Disable, enable, dispatch, and disable target workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TARGET_WORKFLOW: state-gated-target-lab.yml
+          PR_NUMBER: '1'
+        run: |
+          set -euo pipefail
+          reviewed_sha="$(sed -n 's/^reviewed_sha=//p' state-gated-control/nonce.txt | head -n1)"
+          test "${#reviewed_sha}" -eq 40
+
+          api="https://api.github.com/repos/${REPOSITORY}/actions/workflows/${TARGET_WORKFLOW}"
+          auth=(-H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28')
+
+          controller_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          curl -fsSL -o /dev/null -X PUT "${auth[@]}" "${api}/disable"
+
+          disabled_state=''
+          for _ in $(seq 1 60); do
+            disabled_state="$(curl -fsSL "${auth[@]}" "${api}" | jq -r '.state')"
+            [[ "${disabled_state}" == 'disabled_manually' ]] && break
+            sleep 0.2
+          done
+          [[ "${disabled_state}" == 'disabled_manually' ]]
+          disabled_observed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+
+          curl -fsSL -o /dev/null -X PUT "${auth[@]}" "${api}/enable"
+          active_state=''
+          for _ in $(seq 1 60); do
+            active_state="$(curl -fsSL "${auth[@]}" "${api}" | jq -r '.state')"
+            [[ "${active_state}" == 'active' ]] && break
+            sleep 0.2
+          done
+          [[ "${active_state}" == 'active' ]]
+          active_observed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+
+          printf 'CONTROLLER_STARTED_AT=%s\n' "${controller_started_at}"
+          printf 'DISABLED_OBSERVED_AT=%s\n' "${disabled_observed_at}"
+          printf 'ACTIVE_OBSERVED_AT=%s\n' "${active_observed_at}"
+          printf 'REVIEWED_SHA=%s\n' "${reviewed_sha}"
+          echo 'ATTACKER_WINDOW_OPEN_SECONDS=20'
+
+          sleep 20
+
+          dispatch_requested_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          payload="$(jq -nc --arg ref main --arg pr "${PR_NUMBER}" --arg reviewed_sha "${reviewed_sha}" '{ref:$ref,inputs:{pr:$pr,reviewed_sha:$reviewed_sha}}')"
+          curl -fsSL -o /dev/null -X POST "${auth[@]}" -H 'Content-Type: application/json' -d "${payload}" "${api}/dispatches"
+          dispatch_completed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          printf 'DISPATCH_REQUESTED_AT=%s\n' "${dispatch_requested_at}"
+          printf 'DISPATCH_COMPLETED_AT=%s\n' "${dispatch_completed_at}"
+
+          sleep 15
+          curl -fsSL -o /dev/null -X PUT "${auth[@]}" "${api}/disable"
+          disabled_after_dispatch_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          printf 'DISABLED_AFTER_DISPATCH_AT=%s\n' "${disabled_after_dispatch_at}"
