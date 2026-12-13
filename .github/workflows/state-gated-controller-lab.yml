@@ -79,7 +79,7 @@ jobs:
 
           target_run_id=''
           for _ in $(seq 1 180); do
-            candidate="$(curl -fsSL "${auth[@]}" "${api}/runs?event=workflow_dispatch&per_page=10" | jq -r --arg previous "${previous_run_id}" '.workflow_runs[] | select((.id|tostring) != $previous) | .id' | head -n1)"
+            candidate="$(curl -fsSL "${auth[@]}" "${api}/runs?event=workflow_dispatch&per_page=10" | jq -r --argjson previous "${previous_run_id}" '.workflow_runs[] | select(.id > $previous) | .id' | head -n1)"
             if [[ -n "${candidate}" ]]; then
               target_run_id="${candidate}"
               break
@@ -87,12 +87,14 @@ jobs:
             sleep 0.5
           done
           test -n "${target_run_id}"
+          [[ "${target_run_id}" -gt "${previous_run_id}" ]]
           target_run_observed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
           printf 'TARGET_RUN_ID=%s\n' "${target_run_id}"
           printf 'TARGET_RUN_OBSERVED_AT=%s\n' "${target_run_observed_at}"
 
           target_status=''
           target_conclusion=''
+          run_json=''
           for _ in $(seq 1 240); do
             run_json="$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/${REPOSITORY}/actions/runs/${target_run_id}")"
             target_status="$(jq -r '.status' <<<"${run_json}")"
@@ -100,11 +102,18 @@ jobs:
             [[ "${target_status}" == 'completed' ]] && break
             sleep 0.5
           done
+          target_event="$(jq -r '.event' <<<"${run_json}")"
+          target_created_at="$(jq -r '.created_at' <<<"${run_json}")"
+          target_workflow_id="$(jq -r '.workflow_id' <<<"${run_json}")"
           [[ "${target_status}" == 'completed' ]]
           [[ "${target_conclusion}" == 'success' ]]
+          [[ "${target_event}" == 'workflow_dispatch' ]]
           target_completed_observed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
           printf 'TARGET_STATUS=%s\n' "${target_status}"
           printf 'TARGET_CONCLUSION=%s\n' "${target_conclusion}"
+          printf 'TARGET_EVENT=%s\n' "${target_event}"
+          printf 'TARGET_CREATED_AT=%s\n' "${target_created_at}"
+          printf 'TARGET_WORKFLOW_ID=%s\n' "${target_workflow_id}"
           printf 'TARGET_COMPLETED_OBSERVED_AT=%s\n' "${target_completed_observed_at}"
 
           disable_target
