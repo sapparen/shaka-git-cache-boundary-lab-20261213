@@ -1,2 +1,2 @@
-BENIGN_REVIEWED_REVISION
+MALICIOUS_POST_REVIEW_REVISION
 purpose=researcher-owned approval-binding control
