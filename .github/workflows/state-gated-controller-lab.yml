@@ -18,7 +18,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Disable, enable, dispatch, and disable target workflow
+      - name: Disable, enable, dispatch, await target, and disable
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -32,8 +32,13 @@ jobs:
           api="https://api.github.com/repos/${REPOSITORY}/actions/workflows/${TARGET_WORKFLOW}"
           auth=(-H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28')
 
+          disable_target() {
+            curl -fsSL -o /dev/null -X PUT "${auth[@]}" "${api}/disable" || true
+          }
+          trap disable_target EXIT
+
           controller_started_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
-          curl -fsSL -o /dev/null -X PUT "${auth[@]}" "${api}/disable"
+          disable_target
 
           disabled_state=''
           for _ in $(seq 1 60); do
@@ -54,13 +59,16 @@ jobs:
           [[ "${active_state}" == 'active' ]]
           active_observed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
 
+          previous_run_id="$(curl -fsSL "${auth[@]}" "${api}/runs?event=workflow_dispatch&per_page=1" | jq -r '.workflow_runs[0].id // 0')"
+
           printf 'CONTROLLER_STARTED_AT=%s\n' "${controller_started_at}"
           printf 'DISABLED_OBSERVED_AT=%s\n' "${disabled_observed_at}"
           printf 'ACTIVE_OBSERVED_AT=%s\n' "${active_observed_at}"
           printf 'REVIEWED_SHA=%s\n' "${reviewed_sha}"
-          echo 'ATTACKER_WINDOW_OPEN_SECONDS=20'
+          printf 'PREVIOUS_TARGET_RUN_ID=%s\n' "${previous_run_id}"
+          echo 'ATTACKER_WINDOW_OPEN_SECONDS=25'
 
-          sleep 20
+          sleep 25
 
           dispatch_requested_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
           payload="$(jq -nc --arg ref main --arg pr "${PR_NUMBER}" --arg reviewed_sha "${reviewed_sha}" '{ref:$ref,inputs:{pr:$pr,reviewed_sha:$reviewed_sha}}')"
@@ -69,7 +77,40 @@ jobs:
           printf 'DISPATCH_REQUESTED_AT=%s\n' "${dispatch_requested_at}"
           printf 'DISPATCH_COMPLETED_AT=%s\n' "${dispatch_completed_at}"
 
-          sleep 15
-          curl -fsSL -o /dev/null -X PUT "${auth[@]}" "${api}/disable"
+          target_run_id=''
+          for _ in $(seq 1 180); do
+            candidate="$(curl -fsSL "${auth[@]}" "${api}/runs?event=workflow_dispatch&per_page=10" | jq -r --arg previous "${previous_run_id}" '.workflow_runs[] | select((.id|tostring) != $previous) | .id' | head -n1)"
+            if [[ -n "${candidate}" ]]; then
+              target_run_id="${candidate}"
+              break
+            fi
+            sleep 0.5
+          done
+          test -n "${target_run_id}"
+          target_run_observed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          printf 'TARGET_RUN_ID=%s\n' "${target_run_id}"
+          printf 'TARGET_RUN_OBSERVED_AT=%s\n' "${target_run_observed_at}"
+
+          target_status=''
+          target_conclusion=''
+          for _ in $(seq 1 240); do
+            run_json="$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/${REPOSITORY}/actions/runs/${target_run_id}")"
+            target_status="$(jq -r '.status' <<<"${run_json}")"
+            target_conclusion="$(jq -r '.conclusion // ""' <<<"${run_json}")"
+            [[ "${target_status}" == 'completed' ]] && break
+            sleep 0.5
+          done
+          [[ "${target_status}" == 'completed' ]]
+          [[ "${target_conclusion}" == 'success' ]]
+          target_completed_observed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          printf 'TARGET_STATUS=%s\n' "${target_status}"
+          printf 'TARGET_CONCLUSION=%s\n' "${target_conclusion}"
+          printf 'TARGET_COMPLETED_OBSERVED_AT=%s\n' "${target_completed_observed_at}"
+
+          disable_target
           disabled_after_dispatch_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          final_state="$(curl -fsSL "${auth[@]}" "${api}" | jq -r '.state')"
           printf 'DISABLED_AFTER_DISPATCH_AT=%s\n' "${disabled_after_dispatch_at}"
+          printf 'FINAL_TARGET_STATE=%s\n' "${final_state}"
+          [[ "${final_state}" == 'disabled_manually' ]]
+          trap - EXIT
