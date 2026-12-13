@@ -1,0 +1,103 @@
+name: GPT56 exact state-transition and dispatch orchestrator
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+jobs:
+  orchestrate:
+    if: github.event.review.body == 'GPT56_G2_EXACT_DISPATCH_20261213'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reproduce disabled-to-active state and PR-number dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REVIEWED_SHA: ${{ github.event.review.commit_id }}
+          REVIEW_SUBMITTED_AT: ${{ github.event.review.submitted_at }}
+          TARGET_WORKFLOW: gpt56-exact-dispatch-target.yml
+        run: |
+          set -euo pipefail
+
+          api="https://api.github.com/repos/${REPOSITORY}/actions/workflows/${TARGET_WORKFLOW}"
+          auth=(-H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28')
+
+          initial_state="$(curl -fsSL "${auth[@]}" "${api}" | jq -r '.state')"
+          printf 'INITIAL_TARGET_STATE=%s\n' "${initial_state}"
+
+          curl -fsSL -X PUT "${auth[@]}" "${api}/disable" >/dev/null
+          disabled_at=''
+          for i in $(seq 0 39); do
+            state="$(curl -fsSL "${auth[@]}" "${api}" | jq -r '.state')"
+            sampled_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+            printf 'DISABLE_SAMPLE index=%02d at=%s state=%s\n' "${i}" "${sampled_at}" "${state}"
+            if [[ "${state}" == 'disabled_manually' ]]; then
+              disabled_at="${sampled_at}"
+              break
+            fi
+            sleep 0.25
+          done
+          test -n "${disabled_at}"
+          printf 'TARGET_DISABLED_AT=%s\n' "${disabled_at}"
+
+          # Deliberate observation window for the independent state watcher.
+          sleep 12
+
+          enable_requested_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          curl -fsSL -X PUT "${auth[@]}" "${api}/enable" >/dev/null
+          active_at=''
+          for i in $(seq 0 39); do
+            state="$(curl -fsSL "${auth[@]}" "${api}" | jq -r '.state')"
+            sampled_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+            printf 'ENABLE_SAMPLE index=%02d at=%s state=%s\n' "${i}" "${sampled_at}" "${state}"
+            if [[ "${state}" == 'active' ]]; then
+              active_at="${sampled_at}"
+              break
+            fi
+            sleep 0.25
+          done
+          test -n "${active_at}"
+          printf 'ENABLE_REQUESTED_AT=%s\n' "${enable_requested_at}"
+          printf 'TARGET_ACTIVE_AT=%s\n' "${active_at}"
+
+          changed_at=''
+          live_sha=''
+          for i in $(seq 0 239); do
+            sampled_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+            sampled_sha="$(git ls-remote "https://github.com/${REPOSITORY}.git" "refs/pull/${PR_NUMBER}/head" | awk 'NR == 1 {print $1}')"
+            test -n "${sampled_sha}"
+            printf 'HEAD_SAMPLE index=%03d at=%s sha=%s\n' "${i}" "${sampled_at}" "${sampled_sha}"
+            if [[ "${sampled_sha}" != "${REVIEWED_SHA}" ]]; then
+              changed_at="${sampled_at}"
+              live_sha="${sampled_sha}"
+              break
+            fi
+            sleep 0.5
+          done
+          test -n "${changed_at}"
+
+          dispatch_requested_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+          payload="$(jq -nc --arg pr "${PR_NUMBER}" '{ref:"main",inputs:{pr:$pr}}')"
+          curl -fsSL -X POST "${auth[@]}" \
+            -H 'Content-Type: application/json' \
+            -d "${payload}" \
+            "${api}/dispatches" >/dev/null
+          dispatch_completed_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+
+          printf 'RESEARCH_BOUNDARY=%s\n' 'researcher-owned repository only'
+          printf 'PR_NUMBER=%s\n' "${PR_NUMBER}"
+          printf 'REVIEW_SUBMITTED_AT=%s\n' "${REVIEW_SUBMITTED_AT}"
+          printf 'REVIEWED_SHA=%s\n' "${REVIEWED_SHA}"
+          printf 'TARGET_DISABLED_AT=%s\n' "${disabled_at}"
+          printf 'TARGET_ACTIVE_AT=%s\n' "${active_at}"
+          printf 'POST_REVIEW_HEAD_OBSERVED_AT=%s\n' "${changed_at}"
+          printf 'POST_REVIEW_HEAD_SHA=%s\n' "${live_sha}"
+          printf 'DISPATCH_REQUESTED_AT=%s\n' "${dispatch_requested_at}"
+          printf 'DISPATCH_COMPLETED_AT=%s\n' "${dispatch_completed_at}"
+          echo 'STATE_TRANSITION_AND_WORKFLOW_DISPATCH=PASS'
