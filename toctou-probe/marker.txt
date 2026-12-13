@@ -1,3 +1,5 @@
-BENIGN_REVIEWED_REVISION
+MALICIOUS_AFTER_REVIEW
+MALICIOUS_POST_REVIEW_REVISION
 round=3
 purpose=researcher-owned approval-binding control
+reviewed_sha=8192ec5a6e01ea87525f60bb19229e7162e530c2
